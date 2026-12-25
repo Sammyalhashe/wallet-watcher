@@ -1,7 +1,20 @@
 (* EVM tokens and DeFi positions with USD values from the Zerion API (needs
    ZERION_API_KEY). One request per address and chain. *)
 
+open Lwt.Infix
 open Json
+
+(* Demo keys allow one request per second. One call at a time, then a short
+   wait, and a 429 retries from Zerion's own reset header. *)
+let min_gap_s = 1.
+let attempts = 5
+
+let gate = Lwt_mutex.create ()
+let not_before = ref 0.
+
+let wait_turn () =
+  let wait = !not_before -. Unix.gettimeofday () in
+  if wait > 0. then Lwt_unix.sleep wait else Lwt.return_unit
 
 let api_url = "https://api.zerion.io/v1/wallets/"
 let dust_usd = 1.0
@@ -56,7 +69,22 @@ let parse_positions json =
 
 let fetch ~key ~chain address =
   let label = "Zerion " ^ chain ^ " " ^ address in
-  Http.fetch_json ~label
-    (Http.get ~headers:(Http.with_basic_auth ~user:key ~password:"") ~label
-       (positions_url ~chain address))
-    parse_positions
+  let headers = Http.with_basic_auth ~user:key ~password:"" in
+  let url = positions_url ~chain address in
+  Lwt_mutex.with_lock gate (fun () ->
+    let rec attempt left =
+      wait_turn () >>= fun () ->
+      not_before := Unix.gettimeofday () +. min_gap_s;
+      Http.get_response ~headers ~label url >>= function
+      | Error msg -> Lwt.return (Error msg)
+      | Ok { Http.code; body; _ } when code >= 200 && code < 300 ->
+        Http.fetch_json ~label (Lwt.return (Ok body)) parse_positions
+      | Ok { Http.code = 429; headers; _ } when left > 1 ->
+        let delay = Http.retry_after_s headers in
+        not_before := Unix.gettimeofday () +. delay;
+        Lwt_unix.sleep delay >>= fun () ->
+        attempt (left - 1)
+      | Ok { Http.code; body; _ } ->
+        Lwt.return (Error (Http.error_message label code body))
+    in
+    attempt attempts)

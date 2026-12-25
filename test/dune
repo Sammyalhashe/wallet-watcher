@@ -1,7 +1,7 @@
 (test
  (name test_chain_api)
  (modules test_chain_api test_util)
- (libraries wallet_watcher yojson))
+ (libraries wallet_watcher yojson cohttp))
 
 (test
  (name test_config)

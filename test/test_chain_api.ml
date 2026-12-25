@@ -29,6 +29,26 @@ let test_eth () =
        (json {|{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad address"}}|}));
   check_error "missing result" (Evm.parse_native_balance (json {|{"jsonrpc":"2.0"}|}))
 
+let test_retry_after () =
+  print_endline "zerion retry delay";
+  let headers pairs = Cohttp.Header.of_list pairs in
+  check_float "reset header" ~expect:1.
+    (Http.retry_after_s (headers [ ("ratelimit-reset", "1") ]));
+  check_float "per-second reset beats a daily reset" ~expect:1.
+    (Http.retry_after_s
+       (headers
+          [ ("ratelimit-org-day-reset", "74005");
+            ("ratelimit-org-second-reset", "1") ]));
+  check_float "daily reset alone is not a stall" ~expect:1.
+    (Http.retry_after_s (headers [ ("ratelimit-org-day-reset", "74005") ]));
+  check_float "retry-after seconds" ~expect:2.
+    (Http.retry_after_s (headers [ ("retry-after", "2") ]));
+  check_float "missing header" ~expect:1. (Http.retry_after_s (headers []));
+  check_float "tiny reset still waits a second" ~expect:1.
+    (Http.retry_after_s (headers [ ("ratelimit-reset", "0.1") ]));
+  check_float "caps a long reset" ~expect:5.
+    (Http.retry_after_s (headers [ ("ratelimit-reset", "12") ]))
+
 let test_rpc_result () =
   print_endline "rpc_result";
   check "bitcoind's null error is success"
@@ -288,6 +308,7 @@ let () =
   test_single_line_errors ();
   test_hex ();
   test_eth ();
+  test_retry_after ();
   test_rpc_result ();
   test_sol ();
   test_btc ();
